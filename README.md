@@ -2,11 +2,11 @@
 
 MinerU 4.x 的容器化部署项目。镜像在构建时把 MinerU 和全部模型打包进去，运行时不访问网络，可以直接部署到离线机器。
 
-除一个接口验证脚本 `verify_api.py` 外，项目不包含自定义脚本，所有操作都用 Docker 原生命令完成。
+构建、部署、验证和导出离线包都通过 `Makefile` 完成（`make help` 列出全部目标），每个目标背后是 `docker build`、`docker compose` 等原生命令，也可以直接执行这些命令。
 
-- [构建镜像](#二构建镜像)：联网机器上执行 `docker build`
-- [离线部署](#三离线部署)：`docker save` 导出，拷贝到目标机，`docker load` 导入
-- [使用](#四使用)：`docker compose` 管理服务，命令行解析，HTTP 接口，网页界面
+- [构建镜像](#二构建镜像)：联网机器上执行 `make build-gpu` / `make build-cpu`
+- [离线部署](#三离线部署)：`make pack-gpu` 导出，拷贝到目标机，`docker load` 导入
+- [使用](#四使用)：`docker compose` 管理服务，命令行解析，HTTP 接口，网页界面，[MCP 服务](#47-mcp-服务)
 - [验证](#五验证)：每一步的检查命令和通过标准
 
 ## 一、项目概览
@@ -33,11 +33,16 @@ MinerU4/
 ├── Dockerfile.gpu  Dockerfile.cpu        镜像定义，模型在构建时打包进镜像
 ├── compose.gpu.yaml  compose.cpu.yaml    docker compose 编排
 ├── .env.example                          配置模板，复制为 .env 后使用
-├── verify_api.py                         HTTP 接口验证脚本，见第五章
+├── Dockerfile.mcp                        MCP 服务镜像，以及访问 OSS 用的命令行工具
+├── Makefile                              构建、部署、验证、导出离线包
+├── verify_api.py  verify_mcp.py          HTTP 接口和 MCP 服务的验证脚本，只依赖 Python 3 标准库
+├── mcp_server/                           MCP 服务源码：server.py、mineru_client.py、oss_client.py
+├── tests/                                MCP 服务的单元测试，make test 运行
+├── requirements-mcp.txt  requirements-dev.txt
 └── README.md
 ```
 
-目录下的 `.venv/` 是本地 Python 环境，与镜像构建无关，已通过 `.dockerignore` 排除。
+目录下的 `.venv/` 是本地 Python 环境，与镜像构建无关，已通过 `.dockerignore` 排除。`make deps` 会另外创建 `.venv-mcp/`，用于运行测试和验证脚本。
 
 ### 1.3 档位
 
@@ -72,8 +77,9 @@ MinerU4/
 ```bash
 cp .env.example .env                              # 首次使用时创建配置
 
-docker build -f Dockerfile.gpu -t mineru4-gpu:4 .   # 构建 GPU 镜像
-docker build -f Dockerfile.cpu -t mineru4-cpu:4 .   # 构建 CPU 镜像
+make build-gpu        # 相当于 docker build -f Dockerfile.gpu -t mineru4-gpu:4 .
+make build-cpu        # 相当于 docker build -f Dockerfile.cpu -t mineru4-cpu:4 .
+make build-mcp        # MCP 服务镜像；只导出离线包时需要，不随 api 启动
 
 docker run --rm mineru4-gpu:4 mineru-kit version     # 确认镜像可运行
 ```
@@ -82,14 +88,14 @@ docker run --rm mineru4-gpu:4 mineru-kit version     # 确认镜像可运行
 
 | 需求                                                       | 命令中追加的参数                                               |
 | ---------------------------------------------------------- | -------------------------------------------------------------- |
-| 为 x86_64 服务器交叉构建（在 Apple Silicon 或 ARM 机器上） | `--platform linux/amd64`                                       |
+| 为 x86_64 服务器交叉构建（在 Apple Silicon 或 ARM 机器上） | `make build-gpu PLATFORM="--platform linux/amd64"`              |
 | 从 Hugging Face 下载模型（默认 ModelScope）                | `--build-arg MODEL_SOURCE=huggingface`                         |
 | 使用其他镜像标签                                           | `-t mineru4-gpu:<标签>`，并在 `.env` 中设置相同的 `MINERU_TAG` |
 
 示例：
 
 ```bash
-docker build --platform linux/amd64 -f Dockerfile.gpu -t mineru4-gpu:4 .
+make build-gpu PLATFORM="--platform linux/amd64"
 ```
 
 注意：
@@ -103,10 +109,10 @@ docker build --platform linux/amd64 -f Dockerfile.gpu -t mineru4-gpu:4 .
 
 ```
 联网机器                                      离线目标机
-docker build -f Dockerfile.gpu -t mineru4-gpu:4 .
-docker save ... | gzip > ...tar.gz
-dist/mineru4-offline-gpu/        拷贝整个目录      sha256sum -c
-                                                  docker load -i ...tar.gz
+make build-gpu  make build-mcp
+make pack-gpu
+dist/mineru4-offline-gpu/        拷贝整个目录      sha256sum -c SHA256SUMS
+                                                  docker load -i ...tar.gz（两个镜像包）
                                                   docker compose up -d api
 ```
 
@@ -117,23 +123,23 @@ dist/mineru4-offline-gpu/        拷贝整个目录      sha256sum -c
 在 `MinerU4/` 目录下执行：
 
 ```bash
-mkdir -p dist/mineru4-offline-gpu
-docker save mineru4-gpu:4 | gzip > dist/mineru4-offline-gpu/mineru4-gpu-4.tar.gz
-cp Dockerfile.gpu Dockerfile.cpu compose.gpu.yaml compose.cpu.yaml .env.example verify_api.py README.md dist/mineru4-offline-gpu/
-
-cd dist/mineru4-offline-gpu
-sha256sum mineru4-gpu-4.tar.gz > mineru4-gpu-4.tar.gz.sha256    # macOS 用 shasum -a 256
+make pack-gpu
 ```
+
+离线包同时包含 MCP 服务镜像和自带的对象存储镜像，所以执行前需要先 `make build-mcp`，并且本机已有自带存储的镜像（`docker pull docker.m.daocloud.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a`）。缺少任一镜像时，命令会提示先构建或拉取。
 
 得到：
 
 ```
 mineru4-offline-gpu/
-├── mineru4-gpu-4.tar.gz               镜像
-├── mineru4-gpu-4.tar.gz.sha256        校验值
+├── mineru4-gpu-4.tar.gz               MinerU 镜像
+├── mineru4-mcp-1.tar.gz               MCP 服务镜像和自带的对象存储镜像
+├── SHA256SUMS                         两个镜像包的校验值
 ├── compose.gpu.yaml  compose.cpu.yaml
-├── Dockerfile.gpu  Dockerfile.cpu
-├── .env.example  verify_api.py
+├── Dockerfile.gpu  Dockerfile.cpu  Dockerfile.mcp
+├── Makefile  .env.example
+├── verify_api.py  verify_mcp.py  mcp_server/  tests/
+├── requirements-mcp.txt  requirements-dev.txt
 └── README.md
 ```
 
@@ -146,8 +152,9 @@ mineru4-offline-gpu/
 以下命令都在离线包目录下执行：
 
 ```bash
-sha256sum -c mineru4-gpu-4.tar.gz.sha256      # 输出 ...: OK
+sha256sum -c SHA256SUMS                       # 两行都是 OK；macOS 用 shasum -a 256 -c
 docker load -i mineru4-gpu-4.tar.gz           # 输出 Loaded image: mineru4-gpu:4
+docker load -i mineru4-mcp-1.tar.gz           # 输出 MCP 镜像和自带存储的镜像
 
 cp .env.example .env                          # 按需修改，见 4.6；CPU 机器把 COMPOSE_FILE 改为 compose.cpu.yaml
 docker compose up -d api
@@ -324,6 +331,55 @@ docker compose up -d webui
 | `FILEPARSE_PORT` | `8003`             | `fileparse` 端口                                          |
 | `DATA_DIR`       | `./data`           | 上传文件和结果的保存目录                                  |
 | `MINERU_API_KEY` | 空                 | 设置后，调用 `api` 需要携带 `Authorization: Bearer <KEY>` |
+| `MCP_PORT`       | `8004`             | `mcp` 端口                                                |
+| `MINERU_MCP_TAG` | `1`                | MCP 镜像标签                                              |
+| `MCP_API_KEY`    | 空                 | 设置后，MCP 请求需要携带 `Authorization: Bearer <KEY>`    |
+| `MCP_MAX_FILE_MB`| `20`               | Base64 方式的文件大小上限，超过时改用 OSS                 |
+| `OSS_ENDPOINT`   | 空                 | S3 兼容对象存储地址；使用自带存储时由启动命令自动设置     |
+| `OSS_ACCESS_KEY` `OSS_SECRET_KEY` | 空 | 对象存储的访问密钥                                        |
+| `OSS_BUCKET`     | 空                 | 存储桶；`oss_path` 不带存储桶时使用它                     |
+| `OSS_REGION`     | `us-east-1`        | 对象存储的区域                                            |
+| `OSS_PATH_STYLE` | `1`                | 地址形式为 `<地址>/<存储桶>/<对象键>` 时填 `1`，阿里云 OSS 填 `0` |
+| `OSS_PORT`       | `9000`             | 自带存储在宿主机上的端口，仅监听 `127.0.0.1`              |
+
+用 `make` 执行命令时，`.env` 中的值生效；在命令前临时给出的环境变量或 `make 变量=值` 优先于 `.env`。
+
+### 4.7 MCP 服务
+
+MCP 服务把解析接口包装成三个工具，通过 Streamable HTTP 提供给 MCP 客户端：
+
+| 工具             | 作用                                                                 |
+| ---------------- | -------------------------------------------------------------------- |
+| `list_tiers`     | 列出当前开放的档位                                                   |
+| `parse_document` | 提交一个文档，等待解析完成，返回 Markdown（超长部分截断）和结果清单 |
+| `get_task`       | 按任务编号查询状态；解析未完成时可以继续等待                         |
+
+文档有两种传入方式，二选一：
+
+- `file_base64` + `file_name`：文件内容直接放进请求，适合小文件，受 `MCP_MAX_FILE_MB` 限制。
+- `oss_path`：对象存储中的路径（`存储桶/对象键` 或 `对象键`），MCP 服务自行读取，适合大文件。共享目录场景下，先把文件放入对象存储，再把路径交给 MCP。
+
+对象存储可以用已有的 S3 兼容服务（阿里云 OSS、MinIO 等），也可以使用项目自带的对象存储：
+
+```bash
+# 方式一：使用已有的对象存储。在 .env 中填写 OSS_ENDPOINT、OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET
+make mcp-up
+
+# 方式二：使用自带的对象存储。只需要在 .env 中设置 OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET
+make mcp-up-bundled
+```
+
+两种方式都要求 `api` 已启动（`make up`）。客户端连接地址为 `http://<主机>:8004/mcp`；设置了 `MCP_API_KEY` 时请求需要携带 `Authorization: Bearer <KEY>`。服务监听 `0.0.0.0`，对外开放时请务必设置 `MCP_API_KEY`。
+
+验证：
+
+```bash
+make verify-mcp TEST_FILE=<文档>                                   # Base64 方式
+make verify-mcp TEST_FILE=<文档> OSS_PATH=<存储桶/对象键>          # OSS 方式
+make test-integration TEST_FILE=<文档>                             # 启动自带存储，上传并走一遍 OSS 方式
+```
+
+通过标准：输出 Markdown 的开头。把文档上传到对象存储可以用 `make oss-put OSS_PATH=<存储桶/对象键> FILE=<文档>`。
 
 ## 五、验证
 
@@ -344,6 +400,7 @@ docker compose up -d webui
 | 11   | 网页界面             | 目标机         | 页面可打开并完成解析 |
 | 12   | API Key 生效（可选） | 目标机         | 无 Key 返回 401      |
 | 13   | 档位限制生效（可选） | 目标机         | 超限请求返回 400     |
+| 14   | MCP 服务（可选）      | 目标机         | 返回 Markdown        |
 
 ### 5.1 镜像可运行
 
@@ -386,10 +443,10 @@ docker run --rm --gpus all mineru4-gpu:4 nvidia-smi
 
 ```bash
 cd mineru4-offline-gpu
-sha256sum -c mineru4-gpu-4.tar.gz.sha256      # macOS 用 shasum -a 256 -c
+sha256sum -c SHA256SUMS                       # macOS 用 shasum -a 256 -c
 ```
 
-通过标准：输出 `mineru4-gpu-4.tar.gz: OK`。`FAILED` 表示拷贝过程中文件损坏，重新拷贝。
+通过标准：两个镜像包都是 `OK`。`FAILED` 表示拷贝过程中文件损坏，重新拷贝。
 
 ### 5.5 镜像导入成功
 
@@ -520,6 +577,16 @@ curl -s -X POST http://127.0.0.1:8000/v1/tasks -H 'Content-Type: application/jso
 
 通过标准：`/v1/tiers` 只列出 `flash`；第二个请求返回 `400`，其中 `error.code` 为 `invalid_request`，`error.param` 为 `tier`。测完后把 `MINERU_TIER` 改回需要的值并重建服务。
 
+### 5.15 MCP 服务（可选）
+
+先按 4.7 启动 `mcp`，然后执行：
+
+```bash
+make verify-mcp TEST_FILE=<文档>
+```
+
+通过标准：依次输出连接成功、工具列表、可用档位，最后是 Markdown 的开头。设置了 `MCP_API_KEY` 时，不带请求头的请求应返回 `401`。
+
 ### 5.14 常见问题
 
 | 现象                                   | 原因                                                 | 处理                                                                                                |
@@ -531,7 +598,9 @@ curl -s -X POST http://127.0.0.1:8000/v1/tasks -H 'Content-Type: application/jso
 | 容器长时间 `starting` 或 `unhealthy`   | 服务启动失败或卡住                                   | 健康检查不加载模型，正常应在 1 分钟左右变为 `healthy`；超时时 `docker compose logs <服务>` 查看原因 |
 | 第一次解析很慢                         | 首次请求需要加载模型                                 | 属于正常现象，后续请求会明显变快                                                                    |
 | `exec format error`                    | 镜像架构与 CPU 不一致                                | 构建时加 `--platform linux/amd64`，重新构建并导出                                                   |
-| 导入时校验 `FAILED`                    | 镜像包拷贝损坏                                       | 重新拷贝镜像包和 `.sha256` 文件                                                                     |
+| 导入时校验 `FAILED`                    | 镜像包拷贝损坏                                       | 重新拷贝镜像包和 `SHA256SUMS`                                                                     |
+| MCP 返回 401 | 未携带或携带了错误的 `MCP_API_KEY` | 请求头加 `Authorization: Bearer <KEY>` |
+| MCP 返回 `oss_not_configured` | 未配置对象存储 | 填写 `.env` 的 `OSS_*` 后执行 `make mcp-up`，或改用 `make mcp-up-bundled` |
 | 端口被占用                             | 默认端口已被其他程序使用                             | 修改 `.env` 中的端口，执行 `docker compose up -d --force-recreate`                                  |
 | `fileparse` 返回 502                   | `api` 未就绪，或 API Key 不一致                      | `docker compose ps` 确认 `api` 为 `healthy`；修改 Key 后两个服务都要重建                            |
 | 请求返回 `400 invalid_request`         | 请求了未开放的档位，或参数非法                       | 查看 `/v1/tiers` 和响应中的 `error.param`                                                           |

@@ -56,6 +56,14 @@ class OssClient:
         host = parts.netloc
         return f"{parts.scheme}://{bucket}.{host}/{path}"
 
+    def create_bucket(self, bucket):
+        # 已存在的存储桶视为成功。
+        try:
+            self._request("PUT", self.endpoint + "/" + bucket, None)
+        except OssError as error:
+            if error.code not in ("BucketAlreadyOwnedByYou", "BucketAlreadyExists"):
+                raise
+
     def get_object(self, oss_path):
         return self._request("GET", self.object_url(oss_path), None)[1]
 
@@ -78,17 +86,14 @@ class OssClient:
             raise OssError(status, found.group(1) if found else f"http_{status}")
         return status, data
 
-    def sign(self, method, url, payload_hash, now=None):
+    def sign(self, method, url, payload_hash, now=None, extra=None):
         now = now or datetime.datetime.now(datetime.timezone.utc)
         amz_date = now.strftime("%Y%m%dT%H%M%SZ")
         parts = urllib.parse.urlsplit(url)
-        headers = {
-            "host": parts.netloc,
-            "x-amz-content-sha256": payload_hash,
-            "x-amz-date": amz_date,
-        }
-        signed = ";".join(headers)
-        canonical = "\n".join([method, parts.path or "/", "", "", *[f"{k}:{v}" for k, v in headers.items()], "",
+        headers = {"host": parts.netloc, "x-amz-content-sha256": payload_hash, "x-amz-date": amz_date}
+        headers.update(extra or {})
+        signed = ";".join(sorted(headers))
+        canonical = "\n".join([method, parts.path or "/", "", "".join(f"{k}:{headers[k]}\n" for k in sorted(headers)),
                                signed, payload_hash])
         scope = f"{now:%Y%m%d}/{self.region}/s3/aws4_request"
         to_sign = "\n".join(["AWS4-HMAC-SHA256", amz_date, scope, hashlib.sha256(canonical.encode()).hexdigest()])
@@ -97,6 +102,7 @@ class OssClient:
             signature = hmac.new(signature.digest(), part.encode(), hashlib.sha256)
         signature = hmac.new(signature.digest(), to_sign.encode(), hashlib.sha256).hexdigest()
         return {
+            **(extra or {}),
             "x-amz-content-sha256": payload_hash,
             "x-amz-date": amz_date,
             "Authorization": f"AWS4-HMAC-SHA256 Credential={self.access_key}/{scope}, "
@@ -110,11 +116,21 @@ class OssConfig:
         return OssClient.from_env()
 
 
+def main(argv):
+    if len(argv) == 4 and argv[1] == "put":
+        with open(argv[3], "rb") as source:
+            OssClient.from_env().put_object(argv[2], source.read())
+        print("已上传：", argv[2])
+        return
+    if len(argv) == 3 and argv[1] == "mkbucket":
+        OssClient.from_env().create_bucket(argv[2])
+        print("存储桶已就绪：", argv[2])
+        return
+    sys.exit("用法：python3 -m mcp_server.oss_client put <存储桶/对象键> <文件>\n"
+             "      python3 -m mcp_server.oss_client mkbucket <存储桶>")
+
+
 if __name__ == "__main__":
     import sys
 
-    if len(sys.argv) != 4 or sys.argv[1] != "put":
-        sys.exit("用法：python3 -m mcp_server.oss_client put <存储桶/对象键> <文件>")
-    with open(sys.argv[3], "rb") as source:
-        OssClient.from_env().put_object(sys.argv[2], source.read())
-    print("已上传：", sys.argv[2])
+    main(sys.argv)

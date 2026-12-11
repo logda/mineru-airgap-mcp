@@ -106,3 +106,38 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  # 自带的对象存储（S3 兼容），仅在 make mcp-up-bundled 时启动；数据保存在卷 oss-data 中。
+  oss:
+    image: docker.m.daocloud.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+    restart: unless-stopped
+    profiles: ["mcp-bundled-oss"]
+    ports:
+      - "127.0.0.1:${OSS_PORT:-9000}:9000"
+    environment:
+      RUSTFS_ACCESS_KEY: ${OSS_ACCESS_KEY:?使用自带存储时须在 .env 中设置 OSS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${OSS_SECRET_KEY:?使用自带存储时须在 .env 中设置 OSS_SECRET_KEY}
+    volumes:
+      - oss-data:/data
+
+  # 建桶：服务启动后自动退出，存储桶已存在时也视为成功。
+  oss-init:
+    image: mineru4-mcp:${MINERU_MCP_TAG:-1}
+    restart: "no"
+    profiles: ["mcp-bundled-oss"]
+    command:
+      - python3
+      - -m
+      - mcp_server.oss_client
+      - mkbucket
+      - ${OSS_BUCKET:?使用自带存储时须在 .env 中设置 OSS_BUCKET}
+    environment:
+      OSS_ENDPOINT: http://oss:9000
+      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY}
+      OSS_SECRET_KEY: ${OSS_SECRET_KEY}
+      OSS_PATH_STYLE: "1"
+    depends_on:
+      - oss
+
+volumes:
+  oss-data:
