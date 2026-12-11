@@ -1,0 +1,18 @@
+# MinerU 4 的 MCP 服务镜像：不加载模型，通过 compose 内部网络访问 api 服务。
+# 与 GPU、CPU 镜像通用，模型和解析都在 api 服务中完成。
+FROM python:3.12-slim
+
+ARG PIP_INDEX=https://mirrors.aliyun.com/pypi/simple
+
+COPY requirements-mcp.txt /tmp/requirements-mcp.txt
+RUN python3 -m pip install --no-cache-dir -r /tmp/requirements-mcp.txt -i ${PIP_INDEX}
+
+COPY mcp_server/ /app/mcp_server/
+WORKDIR /app
+
+ENV MINERU_API_URL=http://api:8000 \
+    MCP_OUTPUT_DIR=/data/mcp/out
+
+EXPOSE 8004
+
+CMD ["python3", "-m", "mcp_server.server"]

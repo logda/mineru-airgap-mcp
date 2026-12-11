@@ -80,3 +80,29 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+  # MCP 服务：把解析接口包装成 MCP 工具，默认不启动。
+  # 启动：docker compose --profile mcp up -d mcp（使用已有 OSS）
+  #       docker compose --profile mcp-bundled-oss up -d mcp（使用自带的 oss 服务）
+  mcp:
+    image: mineru4-mcp:${MINERU_MCP_TAG:-1}
+    restart: unless-stopped
+    profiles: ["mcp", "mcp-bundled-oss"]
+    ports:
+      - "${MCP_PORT:-8004}:8004"
+    environment:
+      MINERU_API_URL: http://api:8000
+      MINERU_API_KEY: ${MINERU_API_KEY:-}
+      MCP_API_KEY: ${MCP_API_KEY:-}
+      MCP_MAX_FILE_MB: ${MCP_MAX_FILE_MB:-20}
+      OSS_ENDPOINT: ${OSS_ENDPOINT:-}
+      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY:-}
+      OSS_SECRET_KEY: ${OSS_SECRET_KEY:-}
+      OSS_BUCKET: ${OSS_BUCKET:-}
+      OSS_REGION: ${OSS_REGION:-us-east-1}
+      OSS_PATH_STYLE: ${OSS_PATH_STYLE:-1}
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+    depends_on:
+      api:
+        condition: service_healthy
