@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -123,7 +124,16 @@ def main(argv):
         print("已上传：", argv[2])
         return
     if len(argv) == 3 and argv[1] == "mkbucket":
-        OssClient.from_env().create_bucket(argv[2])
+        client = OssClient.from_env()
+        # 存储服务与 oss-init 同时启动，启动完成前连接会被拒绝，这里等待它就绪
+        for attempt in range(30):
+            try:
+                client.create_bucket(argv[2])
+                break
+            except OssError as error:
+                if error.code != "connection_failed" or attempt == 29:
+                    raise
+                time.sleep(2)
         print("存储桶已就绪：", argv[2])
         return
     sys.exit("用法：python3 -m mcp_server.oss_client put <存储桶/对象键> <文件>\n"

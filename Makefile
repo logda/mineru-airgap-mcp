@@ -14,7 +14,7 @@ TEST_FILE :=
 # 验证结果的保存目录
 VERIFY_OUT := verify-out
 # MCP 镜像标签、端口，以及 OSS 对象路径（oss-put 和 verify-mcp 使用）
-MCP_TAG ?= 1
+MCP_TAG ?= $(MINERU_MCP_TAG)
 MCP_PORT ?= 8004
 OSS_PATH ?=
 TEST_TIER ?= flash
@@ -34,6 +34,8 @@ $(foreach k,$(DOTENV_KEYS),$(if $(_ENV_$(k)),$(eval $(k) := $(_ENV_$(k)))))
 # Makefile 中的默认值；.env 或调用者可以覆盖
 MINERU_TAG ?= 4
 API_PORT ?= 8000
+MINERU_MCP_TAG ?= $(MCP_TAG)
+export MINERU_MCP_TAG
 
 GPU_IMAGE := mineru4-gpu:$(MINERU_TAG)
 CPU_IMAGE := mineru4-cpu:$(MINERU_TAG)

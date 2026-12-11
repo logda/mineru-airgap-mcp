@@ -91,7 +91,7 @@ def build_mcp(mineru, oss, output_dir, max_file_mb, markdown_chars=20000):
             return {"status": "error", "error": {"code": error.code, "message": f"OSS 请求失败：{error.code}"}}
 
     def parse(file_base64, file_name, oss_path, tier, page_range, output_formats, wait_seconds):
-        _, data = load_source(file_base64, file_name, oss_path)
+        file_name, data = load_source(file_base64, file_name, oss_path)
         created = mineru.create_task(file_name, data, tier, page_range, output_formats or ["default"])
         return report(created["task_id"], wait_for(created["task_id"], wait_seconds))
 

@@ -106,8 +106,7 @@ services:
         condition: service_healthy
 
   # MCP 服务：把解析接口包装成 MCP 工具，默认不启动。
-  # 启动：docker compose --profile mcp up -d mcp（使用已有 OSS）
-  #       docker compose --profile mcp-bundled-oss up -d mcp（使用自带的 oss 服务）
+  # 启动：make mcp-up（使用已有 OSS）或 make mcp-up-bundled（同时启动自带的 oss 服务并建桶）
   mcp:
     image: mineru4-mcp:${MINERU_MCP_TAG:-1}
     restart: unless-stopped

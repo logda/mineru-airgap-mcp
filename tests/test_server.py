@@ -222,3 +222,12 @@ def test_accepts_remote_host_header(tmp_path):
         status, result = call(client, "list_tiers", headers={"Host": "10.0.0.5:8004"})
 
     assert status == 200 and result["tiers"] == ["flash", "basic"]
+
+
+def test_parse_document_from_oss_derives_file_name(tmp_path):
+    oss, mineru = FakeOss(), FakeMineru()
+
+    with make_client(tmp_path, mineru=mineru, oss=oss) as client:
+        call(client, "parse_document", {"oss_path": "docs/a.pdf"})
+
+    assert mineru.created[0][0] == "a.pdf"

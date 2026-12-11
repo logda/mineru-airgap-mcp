@@ -119,3 +119,25 @@ def test_signature_matches_aws_reference_vector():
         "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, "
         "Signature=f8c0f80f0a479eca8b94b4411d75615f068d857a29d219d78dae68d12ec473d2")
     assert headers["range"] == "bytes=0-9 "
+
+
+def test_mkbucket_waits_for_store(monkeypatch, oss_http):
+    monkeypatch.setenv("OSS_ENDPOINT", ENDPOINT)
+    monkeypatch.setenv("OSS_ACCESS_KEY", "AK")
+    monkeypatch.setenv("OSS_SECRET_KEY", "SK")
+    oss_http.routes[("PUT", ENDPOINT + "/newbucket")] = (200, b"")
+    real = OssClient._request
+    attempts = []
+
+    def flaky(self, *args, **kwargs):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise OssError(0, "connection_failed")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(OssClient, "_request", flaky)
+    monkeypatch.setattr(oss_client.time, "sleep", lambda seconds: None)
+
+    oss_client.main(["oss_client", "mkbucket", "newbucket"])
+
+    assert len(attempts) == 3
