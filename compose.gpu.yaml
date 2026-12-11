@@ -1,0 +1,106 @@
+# MinerU 4 GPU 部署编排，变量来自同目录 .env（参考 .env.example）。
+# 启动：docker compose up -d api
+# api 与 webui 各自加载一份模型，显存不足时只启动其中一个。
+name: mineru4-gpu
+
+services:
+  api:
+    image: mineru4-gpu:${MINERU_TAG:-4}
+    restart: unless-stopped
+    command:
+      - mineru-kit
+      - api-server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --tier
+      - ${MINERU_TIER:-advanced}
+      - --upload-dir
+      - /data/api
+      - --api-key
+      - ${MINERU_API_KEY:-}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    environment:
+      MINERU_UPDATE_CHECK_ENABLED: "false"
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    ipc: host
+    shm_size: "32gb"
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]  # 多卡改为 ["0", "1"]
+              capabilities: [gpu]
+
+  webui:
+    image: mineru4-gpu:${MINERU_TAG:-4}
+    restart: unless-stopped
+    command:
+      - mineru-kit
+      - webui
+      - --server-name
+      - 0.0.0.0
+      - --server-port
+      - "7860"
+      - --tier
+      - ${MINERU_TIER:-advanced}
+    ports:
+      - "${WEBUI_PORT:-7860}:7860"
+    environment:
+      MINERU_UPDATE_CHECK_ENABLED: "false"
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    ipc: host
+    shm_size: "32gb"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]  # 多卡改为 ["0", "1"]
+              capabilities: [gpu]
+
+  # 单文件同步接口：只做 HTTP 转发，不加载模型，通过 compose 内部网络访问 api。
+  fileparse:
+    image: mineru4-gpu:${MINERU_TAG:-4}
+    restart: unless-stopped
+    command:
+      - mineru-kit
+      - file-parse-server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8003"
+      - --state-dir
+      - /data/fileparse
+      - --api-url
+      - http://api:8000
+      - --api-key
+      - ${MINERU_API_KEY:-}
+    ports:
+      - "${FILEPARSE_PORT:-8003}:8003"
+    environment:
+      MINERU_UPDATE_CHECK_ENABLED: "false"
+    volumes:
+      - ${DATA_DIR:-./data}:/data
+    depends_on:
+      api:
+        condition: service_healthy

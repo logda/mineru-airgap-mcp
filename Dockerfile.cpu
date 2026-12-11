@@ -1,0 +1,34 @@
+# MinerU 4 CPU image: ONNX small models + llama.cpp VLM, with models bundled for offline use.
+# No NVIDIA GPU, vLLM or CUDA required. Meant for Linux x86_64 hosts.
+# MinerU 4.x requires Python >=3.11,<3.15.
+FROM python:3.12-slim
+
+# Model download source: modelscope for China, huggingface otherwise.
+ARG MODEL_SOURCE=modelscope
+
+# libgl1 / libglib2.0-0 for OpenCV; CJK fonts for PDFs without embedded fonts.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+    libgl1 \
+    libglib2.0-0 \
+    fonts-noto-cjk && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+# Install the MinerU 4 base package; it brings ONNX and llama.cpp, so vLLM is not needed.
+RUN python3 -m pip install --no-cache-dir -U 'mineru>=4.0,<5' -i https://mirrors.aliyun.com/pypi/simple
+
+# Keep build-time model downloads and runtime selection aligned.
+ENV MINERU_MODEL_SMALL_BACKEND=onnx \
+    MINERU_MODEL_VLM_ENGINE=llama-cpp \
+    MINERU_MODEL_ONNX_DEVICE=cpu \
+    MINERU_MODEL_SOURCE=local \
+    MINERU_UPDATE_CHECK_ENABLED=false
+
+# Download the ONNX bundle and GGUF weights, then fail the build if any required file is missing.
+# Change both tiers to basic to skip the VLM weights.
+RUN /bin/bash -c "mineru-kit models download --tier standard --small-backend onnx --vlm-engine llama-cpp -s ${MODEL_SOURCE} && \
+    mineru-kit models verify --tier standard --small-backend onnx --vlm-engine llama-cpp"
+
+# Set the entry point to activate the virtual environment and run the command line tool
+ENTRYPOINT ["/bin/bash", "-c", "export MINERU_MODEL_SOURCE=local && exec \"$@\"", "--"]
