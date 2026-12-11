@@ -31,7 +31,7 @@ TEST_BASE := $(basename $(notdir $(TEST_FILE)))
 .PHONY: help deps build-gpu build-cpu up down ps logs verify pack-gpu pack-cpu clean
 
 help: ## 列出所有目标
-	@grep -E '^[a-zA-Z_%-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_%-]+( [a-zA-Z_%-]+)*:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 
 deps: $(PY) ## 安装开发依赖
 	$(PY) -m pip install -r requirements-dev.txt -i $(PIP_INDEX)
@@ -69,17 +69,18 @@ verify: ## 部署后逐项验证，需要 TEST_FILE
 	$(PY) verify_api.py file-parse "$(TEST_FILE)" --tier flash -o $(VERIFY_OUT)/$(TEST_BASE)-file-parse.zip
 	$(PY) verify_api.py tasks "$(TEST_FILE)" --tier flash -o $(VERIFY_OUT)/$(TEST_BASE)-tasks.zip
 
-# 用法：make pack-gpu 或 make pack-cpu
-pack-%: ## 导出离线包到 dist/mineru4-offline-<类型>/，用法 make pack-gpu 或 make pack-cpu
-	@test "$*" = gpu -o "$*" = cpu || { echo "用法：make pack-gpu 或 make pack-cpu"; exit 1; }	@test -n "$$(docker image ls -q mineru4-$*:$(MINERU_TAG))" || \
-		{ echo "镜像不存在：mineru4-$*:$(MINERU_TAG)，先执行 make build-$*"; exit 1; }
-	mkdir -p dist/mineru4-offline-$*
-	docker save mineru4-$*:$(MINERU_TAG) | gzip > dist/mineru4-offline-$*/mineru4-$*-$(MINERU_TAG).tar.gz
-	cp Dockerfile.gpu Dockerfile.cpu compose.gpu.yaml compose.cpu.yaml .env.example verify_api.py README.md dist/mineru4-offline-$*/
-	cd dist/mineru4-offline-$* && \
-		if command -v sha256sum >/dev/null 2>&1; then sha256sum *.tar.gz > mineru4-$*-$(MINERU_TAG).tar.gz.sha256; \
-		else shasum -a 256 *.tar.gz > mineru4-$*-$(MINERU_TAG).tar.gz.sha256; fi
-	@ls -lh dist/mineru4-offline-$*
+# 导出离线包：先检查镜像存在，再保存镜像、拷贝部署文件、生成校验值
+pack-gpu pack-cpu: PACK_FLAVOR = $(@:pack-%=%)
+pack-gpu pack-cpu: ## 导出离线包到 dist/mineru4-offline-<类型>/
+	@test -n "$$(docker image ls -q mineru4-$(PACK_FLAVOR):$(MINERU_TAG))" || \
+		{ echo "镜像不存在：mineru4-$(PACK_FLAVOR):$(MINERU_TAG)，先执行 make build-$(PACK_FLAVOR)"; exit 1; }
+	mkdir -p dist/mineru4-offline-$(PACK_FLAVOR)
+	docker save mineru4-$(PACK_FLAVOR):$(MINERU_TAG) | gzip > dist/mineru4-offline-$(PACK_FLAVOR)/mineru4-$(PACK_FLAVOR)-$(MINERU_TAG).tar.gz
+	cp Dockerfile.gpu Dockerfile.cpu compose.gpu.yaml compose.cpu.yaml .env.example verify_api.py README.md dist/mineru4-offline-$(PACK_FLAVOR)/
+	cd dist/mineru4-offline-$(PACK_FLAVOR) && \
+		if command -v sha256sum >/dev/null 2>&1; then sha256sum *.tar.gz > mineru4-$(PACK_FLAVOR)-$(MINERU_TAG).tar.gz.sha256; \
+		else shasum -a 256 *.tar.gz > mineru4-$(PACK_FLAVOR)-$(MINERU_TAG).tar.gz.sha256; fi
+	@ls -lh dist/mineru4-offline-$(PACK_FLAVOR)
 
 clean: ## 删除 dist/ 和 verify-out/
 	rm -rf dist $(VERIFY_OUT)
