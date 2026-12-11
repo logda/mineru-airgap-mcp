@@ -40,3 +40,12 @@ def http(monkeypatch):
     opener = FakeOpener()
     monkeypatch.setattr(mineru_client, "OPENER", opener)
     return opener
+
+
+@pytest.fixture
+def oss_http(monkeypatch):
+    from mcp_server import oss_client
+
+    opener = FakeOpener()
+    monkeypatch.setattr(oss_client, "OPENER", opener)
+    return opener
