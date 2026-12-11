@@ -4,3 +4,6 @@ data
 dist
 .env
 .git
+tests
+docs
+.superpowers

@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 .DEFAULT_GOAL := help
 
-PY := .venv/bin/python
+PY := .venv-mcp/bin/python
 PIP_INDEX := https://mirrors.aliyun.com/pypi/simple
 COMPOSE := docker compose
 
@@ -37,7 +37,7 @@ deps: $(PY) ## 安装开发依赖
 	$(PY) -m pip install -r requirements-dev.txt -i $(PIP_INDEX)
 
 $(PY):
-	python3 -m venv .venv
+	python3 -m venv .venv-mcp
 
 build-gpu: ## 构建 GPU 镜像
 	docker build $(PLATFORM) -f Dockerfile.gpu -t $(GPU_IMAGE) .
