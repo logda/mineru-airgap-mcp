@@ -23,11 +23,11 @@ def make_zip(markdown=MARKDOWN):
 
 
 class FakeMineru:
-    def __init__(self, state="completed", markdown=MARKDOWN):
+    def __init__(self, state="completed", markdown=MARKDOWN, error=None):
         self.state = state
         self.markdown = markdown
         self.created = []
-        self.error = None
+        self.error = error
 
     def tiers(self):
         return ["flash", "basic"]
@@ -165,7 +165,7 @@ def test_parse_document_failed_task_reports_error(tmp_path):
 
 
 def test_parse_document_tier_rejected(tmp_path):
-    mineru = FakeMineru(data=MineruError(400, "invalid_request", "tier not enabled"))
+    mineru = FakeMineru(error=MineruError(400, "invalid_request", "tier not enabled"))
 
     with make_client(tmp_path, mineru) as client:
         status, result = call(client, "parse_document", {"file_base64": "JVBERGY=", "file_name": "a.pdf",
