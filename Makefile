@@ -1,0 +1,85 @@
+SHELL := /bin/sh
+.DEFAULT_GOAL := help
+
+PY := .venv/bin/python
+PIP_INDEX := https://mirrors.aliyun.com/pypi/simple
+COMPOSE := docker compose
+
+# 构建时追加的参数，例如 PLATFORM="--platform linux/amd64"
+PLATFORM :=
+# 操作的服务名，留空表示全部
+SERVICE :=
+# 验证用的测试文档
+TEST_FILE :=
+# 验证结果的保存目录
+VERIFY_OUT := verify-out
+
+# 其余变量（COMPOSE_FILE、MINERU_TAG、API_PORT 等）来自 .env
+MINERU_TAG ?= 4
+API_PORT ?= 8000
+-include .env
+
+GPU_IMAGE := mineru4-gpu:$(MINERU_TAG)
+CPU_IMAGE := mineru4-cpu:$(MINERU_TAG)
+
+IS_CPU := $(filter %compose.cpu.yaml,$(COMPOSE_FILE))
+VERIFY_IMAGE := $(if $(IS_CPU),$(CPU_IMAGE),$(GPU_IMAGE))
+SMALL_BACKEND := $(if $(IS_CPU),onnx,torch)
+VLM_ENGINE := $(if $(IS_CPU),llama-cpp,vllm)
+TEST_BASE := $(basename $(notdir $(TEST_FILE)))
+
+.PHONY: help deps build-gpu build-cpu up down ps logs verify pack-gpu pack-cpu clean
+
+help: ## 列出所有目标
+	@grep -E '^[a-zA-Z_%-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+deps: $(PY) ## 安装开发依赖
+	$(PY) -m pip install -r requirements-dev.txt -i $(PIP_INDEX)
+
+$(PY):
+	python3 -m venv .venv
+
+build-gpu: ## 构建 GPU 镜像
+	docker build $(PLATFORM) -f Dockerfile.gpu -t $(GPU_IMAGE) .
+
+build-cpu: ## 构建 CPU 镜像
+	docker build $(PLATFORM) -f Dockerfile.cpu -t $(CPU_IMAGE) .
+
+up: ## 启动服务，默认全部；只启动部分时加 SERVICE=api
+	$(COMPOSE) up -d $(SERVICE)
+
+down: ## 停止并移除全部服务
+	$(COMPOSE) down
+
+ps: ## 查看服务状态
+	$(COMPOSE) ps
+
+logs: ## 查看日志，默认全部；只看部分时加 SERVICE=api
+	$(COMPOSE) logs -f $(SERVICE)
+
+# 模型完整、服务健康、档位上限、同步接口、异步任务接口
+verify: ## 部署后逐项验证，需要 TEST_FILE
+	@test -n "$(TEST_FILE)" || { echo "用法：make verify TEST_FILE=<测试文档>"; exit 1; }
+	@test -f "$(TEST_FILE)" || { echo "文件不存在：$(TEST_FILE)"; exit 1; }
+	docker run --rm --network none $(VERIFY_IMAGE) mineru-kit models verify --tier standard --small-backend $(SMALL_BACKEND) --vlm-engine $(VLM_ENGINE)
+	curl -sf http://127.0.0.1:$(API_PORT)/v1/health; echo
+	curl -sf http://127.0.0.1:$(API_PORT)/v1/tiers; echo
+	mkdir -p $(VERIFY_OUT)
+	rm -f $(VERIFY_OUT)/$(TEST_BASE)-file-parse.zip $(VERIFY_OUT)/$(TEST_BASE)-tasks.zip
+	$(PY) verify_api.py file-parse "$(TEST_FILE)" --tier flash -o $(VERIFY_OUT)/$(TEST_BASE)-file-parse.zip
+	$(PY) verify_api.py tasks "$(TEST_FILE)" --tier flash -o $(VERIFY_OUT)/$(TEST_BASE)-tasks.zip
+
+# 用法：make pack-gpu 或 make pack-cpu
+pack-%: ## 导出离线包到 dist/mineru4-offline-<类型>/，用法 make pack-gpu 或 make pack-cpu
+	@test "$*" = gpu -o "$*" = cpu || { echo "用法：make pack-gpu 或 make pack-cpu"; exit 1; }	@test -n "$$(docker image ls -q mineru4-$*:$(MINERU_TAG))" || \
+		{ echo "镜像不存在：mineru4-$*:$(MINERU_TAG)，先执行 make build-$*"; exit 1; }
+	mkdir -p dist/mineru4-offline-$*
+	docker save mineru4-$*:$(MINERU_TAG) | gzip > dist/mineru4-offline-$*/mineru4-$*-$(MINERU_TAG).tar.gz
+	cp Dockerfile.gpu Dockerfile.cpu compose.gpu.yaml compose.cpu.yaml .env.example verify_api.py README.md dist/mineru4-offline-$*/
+	cd dist/mineru4-offline-$* && \
+		if command -v sha256sum >/dev/null 2>&1; then sha256sum *.tar.gz > mineru4-$*-$(MINERU_TAG).tar.gz.sha256; \
+		else shasum -a 256 *.tar.gz > mineru4-$*-$(MINERU_TAG).tar.gz.sha256; fi
+	@ls -lh dist/mineru4-offline-$*
+
+clean: ## 删除 dist/ 和 verify-out/
+	rm -rf dist $(VERIFY_OUT)
