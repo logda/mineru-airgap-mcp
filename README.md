@@ -1,6 +1,6 @@
-# MinerU 4 镜像构建与部署
+# mineru-airgap-mcp
 
-MinerU 4.x 的容器化部署项目。镜像在构建时把 MinerU 和全部模型打包进去，运行时不访问网络，可以直接部署到离线机器。
+MinerU 4.x 的离线（airgapped）容器化部署，自带 MCP 服务。镜像在构建时把 MinerU 和全部模型打包进去，运行时不访问网络，可以直接部署到离线机器；MCP 服务把解析接口包装成工具，供 MCP 客户端直接调用（见 [4.7 MCP 服务](#47-mcp-服务)）。
 
 构建、部署、验证和导出离线包都通过 `Makefile` 完成（`make help` 列出全部目标），每个目标背后是 `docker build`、`docker compose` 等原生命令，也可以直接执行这些命令。
 
@@ -29,7 +29,7 @@ MinerU 4.x 的容器化部署项目。镜像在构建时把 MinerU 和全部模�
 ### 1.2 目录结构
 
 ```
-MinerU4/
+mineru-airgap-mcp/
 ├── Dockerfile.gpu  Dockerfile.cpu        镜像定义，模型在构建时打包进镜像
 ├── compose.gpu.yaml  compose.cpu.yaml    docker compose 编排
 ├── .env.example                          配置模板，复制为 .env 后使用
@@ -72,7 +72,7 @@ MinerU4/
 
 ### 2.2 构建
 
-以下命令都在 `MinerU4/` 目录下执行。
+以下命令都在项目根目录（`mineru-airgap-mcp/`）下执行。
 
 ```bash
 cp .env.example .env                              # 首次使用时创建配置
@@ -120,7 +120,7 @@ dist/mineru4-offline-gpu/        拷贝整个目录      sha256sum -c SHA256SUMS
 
 ### 3.2 联网机器：导出离线包
 
-在 `MinerU4/` 目录下执行：
+在项目根目录（`mineru-airgap-mcp/`）下执行：
 
 ```bash
 make pack-gpu
