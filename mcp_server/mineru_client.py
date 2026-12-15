@@ -27,7 +27,7 @@ class MineruClient:
         data = self._json("GET", self.api_url + "/v1/tiers").get("data")
         if isinstance(data, dict):
             return list(data)
-        return [t if isinstance(t, str) else t.get("tier") or t.get("name") for t in data or []]
+        return [t if isinstance(t, str) else t.get("tier") or t.get("name") or t.get("id") for t in data or []]
 
     def create_task(self, file_name, data, tier, page_range, output_formats):
         payload = {"files": [{"file_name": file_name, "bytes": len(data)}], "output_formats": output_formats}

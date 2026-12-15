@@ -17,6 +17,12 @@ def test_tiers_accepts_object(http):
     assert MineruClient(BASE).tiers() == ["flash", "basic"]
 
 
+def test_tiers_accepts_id_objects(http):
+    http.routes[("GET", BASE + "/v1/tiers")] = (200, b'{"data":[{"id":"flash"},{"id":"basic"}]}')
+
+    assert MineruClient(BASE).tiers() == ["flash", "basic"]
+
+
 def test_create_task_uploads_when_url_given(http):
     http.routes[("POST", BASE + "/v1/tasks")] = (200, b'{"task_id":"job_1","files":[{"upload":{"url":"/v1/tasks/job_1/upload","headers":{"x-test-token":"abc"}}}]}')
     http.routes[("PUT", BASE + "/v1/tasks/job_1/upload")] = (200, b'{}')
