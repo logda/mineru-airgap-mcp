@@ -2,7 +2,7 @@
 
 MinerU 4.x 的离线（airgapped）容器化部署，自带 MCP 服务。镜像在构建时把 MinerU 和全部模型打包进去，运行时不访问网络，可以直接部署到离线机器；MCP 服务把解析接口包装成工具，供 MCP 客户端直接调用（见 [4.7 MCP 服务](#47-mcp-服务)）。
 
-构建、部署、验证和导出离线包都通过 `Makefile` 完成（`make help` 列出全部目标），每个目标背后是 `docker build`、`docker compose` 等原生命令，也可以直接执行这些命令。
+构建、部署和导出离线包通过 `Makefile` 完成（`make help` 列出全部目标），每个目标背后是 `docker build`、`docker compose` 等原生命令，也可以直接执行这些命令；验证直接运行 `verify_api.py` / `verify_mcp.py` 脚本（见第五章）。
 
 - [构建镜像](#二构建镜像)：联网机器上执行 `make build-gpu` / `make build-cpu`
 - [离线部署](#三离线部署)：`make pack-gpu` 导出，拷贝到目标机，`docker load` 导入
@@ -34,15 +34,16 @@ mineru-airgap-mcp/
 ├── compose.gpu.yaml  compose.cpu.yaml    docker compose 编排
 ├── .env.example                          配置模板，复制为 .env 后使用
 ├── Dockerfile.mcp                        MCP 服务镜像，以及访问 OSS 用的命令行工具
-├── Makefile                              构建、部署、验证、导出离线包
+├── Makefile                              构建、部署、导出离线包
+├── scripts/native.sh                     macOS 原生服务的启停脚本，make native-up/down 调用
 ├── verify_api.py  verify_mcp.py          HTTP 接口和 MCP 服务的验证脚本，只依赖 Python 3 标准库
 ├── mcp_server/                           MCP 服务源码：server.py、mineru_client.py、oss_client.py
-├── tests/                                MCP 服务的单元测试，make test 运行
+├── tests/                                MCP 服务的单元测试，.venv-mcp/bin/python -m pytest tests 运行
 ├── requirements-mcp.txt  requirements-dev.txt
 └── README.md
 ```
 
-目录下的 `.venv/` 是本地 Python 环境，与镜像构建无关，已通过 `.dockerignore` 排除。`make deps` 会另外创建 `.venv-mcp/`，用于运行测试和验证脚本。
+目录下的 `.venv/` 是本地 Python 环境，与镜像构建无关，已通过 `.dockerignore` 排除，也用于 macOS 原生运行 MinerU（见 [4.8 macOS 原生开发](#48-macos-原生开发apple-silicon)）。`make native-deps` 会另外创建 `.venv-mcp/`，用于运行 MCP 服务、测试和验证脚本。
 
 ### 1.3 档位
 
@@ -138,7 +139,7 @@ mineru4-offline-gpu/
 ├── compose.gpu.yaml  compose.cpu.yaml
 ├── Dockerfile.gpu  Dockerfile.cpu  Dockerfile.mcp
 ├── Makefile  .env.example
-├── verify_api.py  verify_mcp.py  mcp_server/  tests/
+├── verify_api.py  verify_mcp.py  mcp_server/  tests/  scripts/
 ├── requirements-mcp.txt  requirements-dev.txt
 └── README.md
 ```
@@ -342,7 +343,7 @@ docker compose up -d webui
 | `OSS_PATH_STYLE` | `1`                | 地址形式为 `<地址>/<存储桶>/<对象键>` 时填 `1`，阿里云 OSS 填 `0` |
 | `OSS_PORT`       | `9000`             | 自带存储在宿主机上的端口，仅监听 `127.0.0.1`              |
 
-用 `make` 执行命令时，`.env` 中的值生效；在命令前临时给出的环境变量或 `make 变量=值` 优先于 `.env`。
+用 `make` 执行命令时，`.env` 中的值生效；命令行给出的 `make 变量=值` 优先于 `.env`。
 
 ### 4.7 MCP 服务
 
@@ -371,15 +372,42 @@ make mcp-up-bundled
 
 两种方式都要求 `api` 已启动（`make up`）。客户端连接地址为 `http://<主机>:8004/mcp`；设置了 `MCP_API_KEY` 时请求需要携带 `Authorization: Bearer <KEY>`。服务监听 `0.0.0.0`，对外开放时请务必设置 `MCP_API_KEY`。
 
-验证：
+验证（`verify_mcp.py` 只依赖 Python 3 标准库，设置了 `MCP_API_KEY` 时加 `--api-key <KEY>`）：
 
 ```bash
-make verify-mcp TEST_FILE=<文档>                                   # Base64 方式
-make verify-mcp TEST_FILE=<文档> OSS_PATH=<存储桶/对象键>          # OSS 方式
-make test-integration TEST_FILE=<文档>                             # 启动自带存储，上传并走一遍 OSS 方式
+python3 verify_mcp.py <文档>                                # Base64 方式
+python3 verify_mcp.py <文档> --oss-path <存储桶/对象键>     # OSS 方式
 ```
 
-通过标准：输出 Markdown 的开头。把文档上传到对象存储可以用 `make oss-put OSS_PATH=<存储桶/对象键> FILE=<文档>`。
+通过标准：输出 Markdown 的开头。用自带存储完整走一遍 OSS 方式（启动、上传、解析）：
+
+```bash
+make mcp-up-bundled
+set -a; . ./.env; set +a                                    # 把 .env 的 OSS_* 导入环境
+OSS_ENDPOINT=http://127.0.0.1:$OSS_PORT python3 -m mcp_server.oss_client put <存储桶/对象键> <文档>
+python3 verify_mcp.py <文档> --oss-path <存储桶/对象键>
+```
+
+### 4.8 macOS 原生开发（Apple Silicon）
+
+在 Apple Silicon 上可以不通过 Docker，原生运行 MinerU 和 MCP 服务：MinerU 4.x 官方支持 macOS 原生安装，推理可使用 MPS/Metal 加速，而 Docker 流程不提供该加速。原生模式适合本机开发调试；离线交付到 Linux 服务器仍使用第二、三章的 Docker 镜像。
+
+```bash
+make native-deps                        # 首次：安装 MinerU 到 .venv，并准备好 .venv-mcp
+make native-up                          # 一键后台启动 API（8000）和 MCP（8004），等待就绪后返回
+python3 verify_mcp.py <文档>            # 验证 MCP 服务
+make native-down                        # 一键停止两个服务
+```
+
+说明：
+
+- `native-deps` 使用 [uv](https://docs.astral.sh/uv/) 安装（官方推荐方式），未安装时先执行 `brew install uv`。
+- 首次解析会自动下载模型（约 2–3 GB）。想提前下载可执行 `.venv/bin/mineru-kit models download --tier standard`。
+- 日志在 `data/native/api.log` 和 `data/native/mcp.log`，用 `tail -f` 查看；PID 文件也在该目录，`native-down` 据此停止服务，重复执行不会报错。
+- 端口、档位、OSS 等配置复用 `.env`（`API_PORT`、`MINERU_TIER`、`MCP_PORT`、`OSS_*` 等）。
+- 原生服务与 Docker 服务共用 8000/8004 端口，二者不要同时启动。
+- 5.2 的模型校验仅适用于 Docker 镜像；原生模式用 `verify_api.py` / `verify_mcp.py` 验证接口。
+- `.venv` 已被 `.dockerignore` 排除，原生安装不影响镜像构建与离线包。
 
 ## 五、验证
 
@@ -582,7 +610,7 @@ curl -s -X POST http://127.0.0.1:8000/v1/tasks -H 'Content-Type: application/jso
 先按 4.7 启动 `mcp`，然后执行：
 
 ```bash
-make verify-mcp TEST_FILE=<文档>
+python3 verify_mcp.py <文档>
 ```
 
 通过标准：依次输出连接成功、工具列表、可用档位，最后是 Markdown 的开头。设置了 `MCP_API_KEY` 时，不带请求头的请求应返回 `401`。

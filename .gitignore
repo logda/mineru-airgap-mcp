@@ -2,6 +2,9 @@
 .env
 data/
 dist/
+# 原生 MinerU API 的运行时产物（见 README 4.8）
+.mineru-service.lock
+blobs/
 __pycache__/
 .pytest_cache/
 *.pyc
