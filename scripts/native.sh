@@ -41,10 +41,10 @@ cmd_up() {
     echo "等待 API 就绪..."
     wait_http "http://127.0.0.1:$API_PORT/v1/health" 60 2 "$NATIVE_RUN/api.log" -f
 
-    # OSS_* 等环境变量由 Makefile 传入，后台进程直接继承
+    # 配置由 Makefile 传入，后台进程直接继承
     MINERU_API_URL="http://127.0.0.1:$API_PORT" MINERU_API_KEY="${MINERU_API_KEY:-}" \
     MCP_OUTPUT_DIR="$DATA_DIR/mcp/out" MCP_API_KEY="${MCP_API_KEY:-}" \
-    MCP_MAX_FILE_MB="${MCP_MAX_FILE_MB:-20}" \
+    MCP_MAX_FILE_MB="${MCP_MAX_FILE_MB:-20}" MCP_ALLOW_PRIVATE_URL="${MCP_ALLOW_PRIVATE_URL:-0}" \
     nohup "$MCP_PY" -m mcp_server.server --host 127.0.0.1 --port "$MCP_PORT" \
         > "$NATIVE_RUN/mcp.log" 2>&1 &
     echo $! > "$NATIVE_RUN/mcp.pid"

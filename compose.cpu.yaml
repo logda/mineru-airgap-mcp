@@ -81,12 +81,11 @@ services:
       api:
         condition: service_healthy
 
-  # MCP 服务：把解析接口包装成 MCP 工具，默认不启动。
-  # 启动：make mcp-up（使用已有 OSS）或 make mcp-up-bundled（同时启动自带的 oss 服务并建桶）
+  # MCP 服务：把解析接口包装成 MCP 工具，默认不启动。启动：make mcp-up（需先 make up 启动 api）
   mcp:
     image: mineru4-mcp:${MINERU_MCP_TAG:-1}
     restart: unless-stopped
-    profiles: ["mcp", "mcp-bundled-oss"]
+    profiles: ["mcp"]
     ports:
       - "${MCP_PORT:-8004}:8004"
     environment:
@@ -94,49 +93,10 @@ services:
       MINERU_API_KEY: ${MINERU_API_KEY:-}
       MCP_API_KEY: ${MCP_API_KEY:-}
       MCP_MAX_FILE_MB: ${MCP_MAX_FILE_MB:-20}
-      OSS_ENDPOINT: ${OSS_ENDPOINT:-}
-      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY:-}
-      OSS_SECRET_KEY: ${OSS_SECRET_KEY:-}
-      OSS_BUCKET: ${OSS_BUCKET:-}
-      OSS_REGION: ${OSS_REGION:-us-east-1}
-      OSS_PATH_STYLE: ${OSS_PATH_STYLE:-1}
+      # 1 时允许 file_url 访问内网地址；默认只允许公网地址
+      MCP_ALLOW_PRIVATE_URL: ${MCP_ALLOW_PRIVATE_URL:-0}
     volumes:
       - ${DATA_DIR:-./data}:/data
     depends_on:
       api:
         condition: service_healthy
-
-  # 自带的对象存储（S3 兼容），仅在 make mcp-up-bundled 时启动；数据保存在卷 oss-data 中。
-  oss:
-    image: docker.m.daocloud.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
-    restart: unless-stopped
-    profiles: ["mcp-bundled-oss"]
-    ports:
-      - "127.0.0.1:${OSS_PORT:-9000}:9000"
-    environment:
-      RUSTFS_ACCESS_KEY: ${OSS_ACCESS_KEY:-}
-      RUSTFS_SECRET_KEY: ${OSS_SECRET_KEY:-}
-    volumes:
-      - oss-data:/data
-
-  # 建桶：服务启动后自动退出，存储桶已存在时也视为成功。
-  oss-init:
-    image: mineru4-mcp:${MINERU_MCP_TAG:-1}
-    restart: "no"
-    profiles: ["mcp-bundled-oss"]
-    command:
-      - python3
-      - -m
-      - mcp_server.oss_client
-      - mkbucket
-      - ${OSS_BUCKET:-}
-    environment:
-      OSS_ENDPOINT: http://oss:9000
-      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY:-}
-      OSS_SECRET_KEY: ${OSS_SECRET_KEY:-}
-      OSS_PATH_STYLE: "1"
-    depends_on:
-      - oss
-
-volumes:
-  oss-data:

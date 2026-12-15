@@ -29,12 +29,11 @@ export MINERU_MCP_TAG
 GPU_IMAGE := mineru4-gpu:$(MINERU_TAG)
 CPU_IMAGE := mineru4-cpu:$(MINERU_TAG)
 MCP_IMAGE := mineru4-mcp:$(MINERU_MCP_TAG)
-OSS_ENV := OSS_ENDPOINT="$(OSS_ENDPOINT)" OSS_ACCESS_KEY="$(OSS_ACCESS_KEY)" OSS_SECRET_KEY="$(OSS_SECRET_KEY)" OSS_BUCKET="$(OSS_BUCKET)" OSS_REGION="$(OSS_REGION)" OSS_PATH_STYLE="$(OSS_PATH_STYLE)"
 
 # 离线包中除 MinerU 镜像外还要导出的镜像
-EXTRA_IMAGES ?= $(MCP_IMAGE) docker.m.daocloud.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a
+EXTRA_IMAGES ?= $(MCP_IMAGE)
 
-.PHONY: help build-gpu build-cpu build-mcp up down mcp-up mcp-up-bundled \
+.PHONY: help build-gpu build-cpu build-mcp up down mcp-up \
 	native-deps native-up native-down pack-gpu pack-cpu clean
 
 help: ## 列出所有目标
@@ -62,14 +61,8 @@ up: ## 启动服务，默认全部；只启动部分时加 SERVICE=api
 down: ## 停止并移除全部服务
 	$(COMPOSE) down
 
-mcp-up: ## 启动 MCP 服务，使用已有的 OSS；地址和账号写在 .env 的 OSS_* 中
+mcp-up: ## 启动 MCP 服务，需要 api 已启动（先执行 make up）
 	$(COMPOSE) --profile mcp up -d mcp
-
-mcp-up-bundled: ## 启动 MCP 服务和自带的存储；需要在 .env 中设置 OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET
-	@test -n "$(OSS_ACCESS_KEY)" -a -n "$(OSS_SECRET_KEY)" -a -n "$(OSS_BUCKET)" || \
-		{ echo "使用自带存储时须在 .env 中设置 OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET"; exit 1; }
-	OSS_ENDPOINT=http://oss:9000 OSS_PATH_STYLE=1 $(COMPOSE) --profile mcp-bundled-oss up -d mcp oss
-	OSS_ENDPOINT=http://oss:9000 OSS_PATH_STYLE=1 $(COMPOSE) --profile mcp-bundled-oss run --rm oss-init
 
 # ---------- macOS 原生运行（不走 Docker，见 README 4.8） ----------
 
@@ -82,7 +75,7 @@ native-up: $(PY) ## 一键后台启动原生 MinerU API 和 MCP
 	NATIVE_KIT=$(NATIVE_KIT) MCP_PY=$(PY) DATA_DIR="$(DATA_DIR)" \
 	API_PORT=$(API_PORT) MCP_PORT=$(MCP_PORT) MINERU_TIER="$(MINERU_TIER)" \
 	MINERU_API_KEY="$(MINERU_API_KEY)" MCP_API_KEY="$(MCP_API_KEY)" \
-	MCP_MAX_FILE_MB="$(MCP_MAX_FILE_MB)" $(OSS_ENV) sh scripts/native.sh up
+	MCP_MAX_FILE_MB="$(MCP_MAX_FILE_MB)" MCP_ALLOW_PRIVATE_URL="$(MCP_ALLOW_PRIVATE_URL)" sh scripts/native.sh up
 
 native-down: ## 一键停止原生 MinerU API 和 MCP
 	DATA_DIR="$(DATA_DIR)" sh scripts/native.sh down
@@ -95,7 +88,7 @@ pack-gpu pack-cpu: ## 导出离线包到 dist/mineru4-offline-<类型>/
 	mkdir -p dist/mineru4-offline-$(PACK_FLAVOR)
 	docker save mineru4-$(PACK_FLAVOR):$(MINERU_TAG) | gzip > dist/mineru4-offline-$(PACK_FLAVOR)/mineru4-$(PACK_FLAVOR)-$(MINERU_TAG).tar.gz
 	@for image in $(EXTRA_IMAGES); do docker image inspect $$image >/dev/null 2>&1 || \
-		{ echo "镜像不存在：$$image，先执行 make build-mcp（或拉取自带存储的镜像）"; exit 1; }; done
+		{ echo "镜像不存在：$$image，先执行 make build-mcp"; exit 1; }; done
 	docker save $(EXTRA_IMAGES) | gzip > dist/mineru4-offline-$(PACK_FLAVOR)/mineru4-mcp-$(MINERU_MCP_TAG).tar.gz
 	mkdir -p dist/mineru4-offline-$(PACK_FLAVOR)/mcp_server dist/mineru4-offline-$(PACK_FLAVOR)/tests dist/mineru4-offline-$(PACK_FLAVOR)/scripts
 	cp Dockerfile.gpu Dockerfile.cpu Dockerfile.mcp compose.gpu.yaml compose.cpu.yaml .env.example verify_api.py verify_mcp.py README.md Makefile requirements-mcp.txt requirements-dev.txt dist/mineru4-offline-$(PACK_FLAVOR)/

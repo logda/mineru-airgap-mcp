@@ -6,12 +6,12 @@
 
 用法（在任意能访问 MCP 服务的机器上执行）：
     python3 verify_mcp.py report.pdf                       # Base64 方式传入文件
-    python3 verify_mcp.py report.pdf --oss-path 桶/键      # 从 OSS 读取文件
+    python3 verify_mcp.py --file-url https://.../report.pdf # 让 MCP 服务从地址下载文件
 
 选项：
     --url 地址        MCP 服务地址，默认 http://127.0.0.1:8004
     --tier 档位       flash / basic / standard / advanced，不填则由服务选择
-    --oss-path 路径   OSS 对象路径，格式为 存储桶/对象键 或 对象键
+    --file-url 地址   文件的 http/https 下载地址；内网地址需服务端设置 MCP_ALLOW_PRIVATE_URL=1
     --api-key KEY     服务的 Bearer Key，也可用环境变量 MCP_API_KEY
 """
 import argparse
@@ -59,12 +59,14 @@ class Client:
 
 def main():
     parser = argparse.ArgumentParser(description="MinerU MCP 服务验证")
-    parser.add_argument("file", help="要解析的文件；使用 --oss-path 时只用于显示文件名")
+    parser.add_argument("file", nargs="?", help="要解析的文件；使用 --file-url 时不需要")
     parser.add_argument("--url", default="http://127.0.0.1:8004")
     parser.add_argument("--tier", choices=["flash", "basic", "standard", "advanced"])
-    parser.add_argument("--oss-path")
+    parser.add_argument("--file-url")
     parser.add_argument("--api-key", default=os.environ.get("MCP_API_KEY", ""))
     args = parser.parse_args()
+    if not args.file_url and not args.file:
+        parser.error("请提供要解析的文件，或使用 --file-url")
 
     client = Client(args.url, args.api_key)
     info = client.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -82,8 +84,8 @@ def main():
     arguments = {"wait_seconds": 600}
     if args.tier:
         arguments["tier"] = args.tier
-    if args.oss_path:
-        arguments["oss_path"] = args.oss_path
+    if args.file_url:
+        arguments["file_url"] = args.file_url
     else:
         with open(args.file, "rb") as source:
             arguments["file_base64"] = base64.b64encode(source.read()).decode()
