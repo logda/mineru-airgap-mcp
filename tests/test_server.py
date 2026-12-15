@@ -6,9 +6,9 @@ import zipfile
 import pytest
 from starlette.testclient import TestClient
 
-from mcp_server import server
+from mcp_server import file_source, server
+from mcp_server.file_source import UrlError
 from mcp_server.mineru_client import MineruError
-from mcp_server.oss_client import OssError
 
 MARKDOWN = "# 标题\n\n正文\n"
 TOKEN = {"Authorization": "Bearer secret"}
@@ -45,18 +45,6 @@ class FakeMineru:
         return make_zip(self.markdown)
 
 
-class FakeOss:
-    def __init__(self, error=None):
-        self.error = error
-        self.paths = []
-
-    def get_object(self, oss_path):
-        self.paths.append(oss_path)
-        if self.error:
-            raise self.error
-        return b"%PDF-from-oss"
-
-
 def call(client, name, arguments=None, headers=None):
     payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                "params": {"name": name, "arguments": arguments or {}}}
@@ -70,9 +58,22 @@ def call(client, name, arguments=None, headers=None):
     return 200, json.loads(body["result"]["content"][0]["text"])
 
 
-def make_client(tmp_path, mineru=None, oss=None, api_key="", **kwargs):
+def make_client(tmp_path, mineru=None, api_key="", **kwargs):
     settings = {"output_dir": str(tmp_path), "max_file_mb": 20, **kwargs}
-    return TestClient(server.build_app(mineru or FakeMineru(), oss, api_key=api_key, **settings))
+    return TestClient(server.build_app(mineru or FakeMineru(), api_key=api_key, **settings))
+
+
+def patch_download(monkeypatch, data=b"%PDF-from-url", error=None):
+    calls = []
+
+    def fake(url, max_bytes, allow_private=False):
+        calls.append((url, max_bytes, allow_private))
+        if error:
+            raise error
+        return data
+
+    monkeypatch.setattr(server, "download_url", fake)
+    return calls
 
 
 def test_list_tiers(tmp_path):
@@ -108,42 +109,79 @@ def test_parse_document_over_limit_returns_error(tmp_path):
     with make_client(tmp_path, mineru, max_file_mb=1) as client:
         status, result = call(client, "parse_document", {"file_base64": data, "file_name": "a.pdf"})
 
-    assert result["status"] == "error" and "1 MB" in result["error"]["message"]
+    assert result["status"] == "error" and "file_url" in result["error"]["message"]
     assert mineru.created == []
 
 
 def test_parse_document_requires_one_source(tmp_path):
     mineru = FakeMineru()
-    with make_client(tmp_path, mineru, FakeOss()) as client:
-        both = call(client, "parse_document", {"file_base64": "JVBERGY=", "oss_path": "d/a.pdf"})[1]
+    with make_client(tmp_path, mineru) as client:
+        both = call(client, "parse_document", {"file_base64": "JVBERGY=", "file_url": "https://h/a.pdf"})[1]
         neither = call(client, "parse_document", {"file_name": "a.pdf"})[1]
 
     assert both["status"] == neither["status"] == "error"
+    assert both["error"]["code"] == neither["error"]["code"] == "invalid_params"
     assert mineru.created == []
 
 
-def test_parse_document_from_oss(tmp_path):
-    oss = FakeOss()
-
-    with make_client(tmp_path, oss=oss) as client:
-        status, result = call(client, "parse_document", {"oss_path": "docs/a.pdf"})
+def test_parse_document_from_url_derives_file_name(tmp_path, monkeypatch):
+    calls = patch_download(monkeypatch)
+    mineru = FakeMineru()
+    with make_client(tmp_path, mineru) as client:
+        status, result = call(client, "parse_document", {"file_url": "https://h/docs/a.pdf?sig=1"})
 
     assert status == 200 and result["status"] == "completed"
-    assert oss.paths == ["docs/a.pdf"]
+    assert calls == [("https://h/docs/a.pdf?sig=1", 20 * 1024 * 1024, False)]
+    assert mineru.created[0][:2] == ("a.pdf", b"%PDF-from-url")
 
 
-def test_parse_document_oss_not_configured(tmp_path):
+def test_parse_document_url_uses_given_file_name(tmp_path, monkeypatch):
+    patch_download(monkeypatch)
+    mineru = FakeMineru()
+    with make_client(tmp_path, mineru) as client:
+        call(client, "parse_document", {"file_url": "https://h/", "file_name": "b.pdf"})
+
+    assert mineru.created[0][0] == "b.pdf"
+
+
+def test_parse_document_url_rejects_private_host(tmp_path, monkeypatch):
+    # 只替换网络层，保留 download_url 里真实的地址校验
+    class NoRequest:
+        def open(self, *args, **kwargs):
+            raise AssertionError("被拒绝的地址不应发起请求")
+
+    monkeypatch.setattr(file_source, "build_opener", lambda *handlers: NoRequest())
     with make_client(tmp_path) as client:
-        status, result = call(client, "parse_document", {"oss_path": "docs/a.pdf"})
+        literal = call(client, "parse_document", {"file_url": "http://127.0.0.1/a.pdf"})[1]
+    monkeypatch.setattr(file_source, "resolve_host", lambda host, port: ["10.0.0.5"])
+    with make_client(tmp_path) as client:
+        resolved = call(client, "parse_document", {"file_url": "http://minio.internal/a.pdf"})[1]
 
-    assert result["error"]["code"] == "oss_not_configured"
+    assert literal["error"]["code"] == resolved["error"]["code"] == "url_not_allowed"
 
 
-def test_parse_document_oss_missing_object(tmp_path):
-    with make_client(tmp_path, oss=FakeOss(OssError(404, "NoSuchKey"))) as client:
-        status, result = call(client, "parse_document", {"oss_path": "docs/a.pdf"})
+def test_parse_document_url_allows_private_when_enabled(tmp_path, monkeypatch):
+    calls = patch_download(monkeypatch)
+    with make_client(tmp_path, allow_private_url=True) as client:
+        status, result = call(client, "parse_document", {"file_url": "http://10.0.0.5/a.pdf"})
 
-    assert result["status"] == "error" and result["error"]["code"] == "NoSuchKey"
+    assert status == 200 and result["status"] == "completed"
+    assert calls == [("http://10.0.0.5/a.pdf", 20 * 1024 * 1024, True)]
+
+
+def test_parse_document_url_without_file_name(tmp_path):
+    with make_client(tmp_path) as client:
+        status, result = call(client, "parse_document", {"file_url": "https://h/bucket/"})
+
+    assert result["error"]["code"] == "invalid_params" and "file_name" in result["error"]["message"]
+
+
+def test_parse_document_url_error_keeps_code(tmp_path, monkeypatch):
+    patch_download(monkeypatch, error=UrlError("file_too_large", "文件超过 20 MB"))
+    with make_client(tmp_path) as client:
+        status, result = call(client, "parse_document", {"file_url": "https://h/a.pdf"})
+
+    assert result == {"status": "error", "error": {"code": "file_too_large", "message": "文件超过 20 MB"}}
 
 
 def test_parse_document_timeout_returns_task_id(tmp_path):
@@ -222,12 +260,3 @@ def test_accepts_remote_host_header(tmp_path):
         status, result = call(client, "list_tiers", headers={"Host": "10.0.0.5:8004"})
 
     assert status == 200 and result["tiers"] == ["flash", "basic"]
-
-
-def test_parse_document_from_oss_derives_file_name(tmp_path):
-    oss, mineru = FakeOss(), FakeMineru()
-
-    with make_client(tmp_path, mineru=mineru, oss=oss) as client:
-        call(client, "parse_document", {"oss_path": "docs/a.pdf"})
-
-    assert mineru.created[0][0] == "a.pdf"

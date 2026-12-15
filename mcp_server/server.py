@@ -13,8 +13,8 @@ from mcp.server.fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
 
+from mcp_server.file_source import UrlError, download_url, file_name_from_url
 from mcp_server.mineru_client import MineruClient, MineruError
-from mcp_server.oss_client import OssClient, OssError
 
 FINISHED = ("completed", "failed", "canceled")
 POLL_SECONDS = 2
@@ -28,19 +28,20 @@ class Failure(Exception):
         self.message = message
 
 
-def build_mcp(mineru, oss, output_dir, max_file_mb, markdown_chars=20000):
+def build_mcp(mineru, output_dir, max_file_mb, markdown_chars=20000, allow_private_url=False):
     # 监听 0.0.0.0 时不校验 Host 头，远程客户端才能用主机名或 IP 访问。
     mcp = FastMCP("mineru", host="0.0.0.0", port=8004, json_response=True, stateless_http=True,
                   streamable_http_path="/mcp")
 
-    def load_source(file_base64, file_name, oss_path):
-        if bool(file_base64) == bool(oss_path):
-            raise Failure("invalid_params", "file_base64 和 oss_path 必须且只能提供一个")
-        if oss_path:
-            if oss is None:
-                raise Failure("oss_not_configured", "未配置 OSS，请改用 file_base64 传入文件")
-            data = oss.get_object(oss_path)
-            return file_name or oss_path.rsplit("/", 1)[-1], data
+    def load_source(file_base64, file_name, file_url):
+        if bool(file_base64) == bool(file_url):
+            raise Failure("invalid_params", "file_base64 和 file_url 必须且只能提供一个")
+        if file_url:
+            # 先推断文件名再下载，避免下载完才发现缺参数
+            name = file_name or file_name_from_url(file_url)
+            if not name:
+                raise Failure("invalid_params", "无法从 file_url 推断文件名，请提供 file_name")
+            return name, download_url(file_url, max_file_mb * 1024 * 1024, allow_private_url)
         if not file_name:
             raise Failure("invalid_params", "使用 file_base64 时必须提供 file_name")
         try:
@@ -49,7 +50,7 @@ def build_mcp(mineru, oss, output_dir, max_file_mb, markdown_chars=20000):
             raise Failure("invalid_params", "file_base64 不是合法的 Base64") from None
         limit = max_file_mb * 1024 * 1024
         if len(data) > limit:
-            raise Failure("file_too_large", f"文件超过 {max_file_mb:g} MB，请改用 oss_path 传入")
+            raise Failure("file_too_large", f"文件超过 {max_file_mb:g} MB，请改用 file_url 传入")
         return file_name, data
 
     def wait_for(task_id, wait_seconds):
@@ -83,15 +84,13 @@ def build_mcp(mineru, oss, output_dir, max_file_mb, markdown_chars=20000):
     def run(function, *args):
         try:
             return function(*args)
-        except Failure as failure:
+        except (Failure, UrlError) as failure:
             return {"status": "error", "error": {"code": failure.code, "message": failure.message}}
         except MineruError as error:
             return {"status": "error", "error": {"code": error.code, "message": error.message}}
-        except OssError as error:
-            return {"status": "error", "error": {"code": error.code, "message": f"OSS 请求失败：{error.code}"}}
 
-    def parse(file_base64, file_name, oss_path, tier, page_range, output_formats, wait_seconds):
-        file_name, data = load_source(file_base64, file_name, oss_path)
+    def parse(file_base64, file_name, file_url, tier, page_range, output_formats, wait_seconds):
+        file_name, data = load_source(file_base64, file_name, file_url)
         created = mineru.create_task(file_name, data, tier, page_range, output_formats or ["default"])
         return report(created["task_id"], wait_for(created["task_id"], wait_seconds))
 
@@ -106,21 +105,21 @@ def build_mcp(mineru, oss, output_dir, max_file_mb, markdown_chars=20000):
         return run(lambda: {"tiers": mineru.tiers()})
 
     @mcp.tool()
-    def parse_document(file_base64: str | None = None, file_name: str | None = None, oss_path: str | None = None,
+    def parse_document(file_base64: str | None = None, file_name: str | None = None, file_url: str | None = None,
                        tier: str | None = None, page_range: str | None = None,
                        output_formats: list[str] | None = None, wait_seconds: int = 600) -> dict:
-        """解析一个文档并返回 Markdown。文件通过 file_base64（小文件）或 oss_path（大文件）提供，二选一。
+        """解析一个文档并返回 Markdown。文件通过 file_base64（小文件）或 file_url（大文件）提供，二选一。
 
         Args:
             file_base64: 文件内容的 Base64 编码
-            file_name: 文件名，含扩展名；使用 file_base64 时必填
-            oss_path: OSS 对象路径，格式为 存储桶/对象键 或 对象键
+            file_name: 文件名，含扩展名；使用 file_base64 时必填，使用 file_url 时可省略
+            file_url: 文件的 http/https 下载地址，例如对象存储的预签名链接；默认只允许公网地址
             tier: 解析档位，可用值见 list_tiers；不填由服务选择
             page_range: PDF 页范围，例如 1-5；不填为整本
             output_formats: 输出格式，default / docx / html / latex；默认 default
             wait_seconds: 最长等待解析完成的秒数；超时后返回 task_id，可用 get_task 继续获取
         """
-        return run(parse, file_base64, file_name, oss_path, tier, page_range, output_formats, wait_seconds)
+        return run(parse, file_base64, file_name, file_url, tier, page_range, output_formats, wait_seconds)
 
     @mcp.tool()
     def get_task(task_id: str, wait_seconds: int = 0) -> dict:
@@ -150,8 +149,8 @@ class BearerAuthMiddleware:
         await self.app(scope, receive, send)
 
 
-def build_app(mineru, oss, output_dir, max_file_mb, api_key="", markdown_chars=20000):
-    mcp = build_mcp(mineru, oss, output_dir, max_file_mb, markdown_chars)
+def build_app(mineru, output_dir, max_file_mb, api_key="", markdown_chars=20000, allow_private_url=False):
+    mcp = build_mcp(mineru, output_dir, max_file_mb, markdown_chars, allow_private_url)
     return BearerAuthMiddleware(mcp.streamable_http_app(), api_key)
 
 
@@ -160,16 +159,13 @@ def main():
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8004)
     args = parser.parse_args()
-    oss = None
-    if os.environ.get("OSS_ENDPOINT"):
-        oss = OssClient.from_env()
     app = build_app(
         MineruClient(os.environ.get("MINERU_API_URL", "http://api:8000"), os.environ.get("MINERU_API_KEY", "")),
-        oss,
         os.environ.get("MCP_OUTPUT_DIR", "/data/mcp/out"),
         float(os.environ.get("MCP_MAX_FILE_MB", "20")),
         os.environ.get("MCP_API_KEY", ""),
         int(os.environ.get("MCP_MARKDOWN_CHARS", "20000")),
+        os.environ.get("MCP_ALLOW_PRIVATE_URL", "0") == "1",
     )
     uvicorn.run(app, host=args.host, port=args.port)
 

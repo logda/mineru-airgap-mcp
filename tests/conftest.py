@@ -56,12 +56,3 @@ def source_http(monkeypatch):
     monkeypatch.setattr(file_source, "build_opener", lambda *handlers: opener)
     monkeypatch.setattr(file_source, "resolve_host", lambda host, port: ["93.184.216.34"])
     return opener
-
-
-@pytest.fixture
-def oss_http(monkeypatch):
-    from mcp_server import oss_client
-
-    opener = FakeOpener()
-    monkeypatch.setattr(oss_client, "OPENER", opener)
-    return opener
