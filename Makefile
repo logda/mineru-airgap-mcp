@@ -66,6 +66,8 @@ mcp-up: ## 启动 MCP 服务，使用已有的 OSS；地址和账号写在 .env 
 	$(COMPOSE) --profile mcp up -d mcp
 
 mcp-up-bundled: ## 启动 MCP 服务和自带的存储；需要在 .env 中设置 OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET
+	@test -n "$(OSS_ACCESS_KEY)" -a -n "$(OSS_SECRET_KEY)" -a -n "$(OSS_BUCKET)" || \
+		{ echo "使用自带存储时须在 .env 中设置 OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET"; exit 1; }
 	OSS_ENDPOINT=http://oss:9000 OSS_PATH_STYLE=1 $(COMPOSE) --profile mcp-bundled-oss up -d mcp oss
 	OSS_ENDPOINT=http://oss:9000 OSS_PATH_STYLE=1 $(COMPOSE) --profile mcp-bundled-oss run --rm oss-init
 

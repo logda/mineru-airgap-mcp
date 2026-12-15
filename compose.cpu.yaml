@@ -114,8 +114,8 @@ services:
     ports:
       - "127.0.0.1:${OSS_PORT:-9000}:9000"
     environment:
-      RUSTFS_ACCESS_KEY: ${OSS_ACCESS_KEY:?使用自带存储时须在 .env 中设置 OSS_ACCESS_KEY}
-      RUSTFS_SECRET_KEY: ${OSS_SECRET_KEY:?使用自带存储时须在 .env 中设置 OSS_SECRET_KEY}
+      RUSTFS_ACCESS_KEY: ${OSS_ACCESS_KEY:-}
+      RUSTFS_SECRET_KEY: ${OSS_SECRET_KEY:-}
     volumes:
       - oss-data:/data
 
@@ -129,11 +129,11 @@ services:
       - -m
       - mcp_server.oss_client
       - mkbucket
-      - ${OSS_BUCKET:?使用自带存储时须在 .env 中设置 OSS_BUCKET}
+      - ${OSS_BUCKET:-}
     environment:
       OSS_ENDPOINT: http://oss:9000
-      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY}
-      OSS_SECRET_KEY: ${OSS_SECRET_KEY}
+      OSS_ACCESS_KEY: ${OSS_ACCESS_KEY:-}
+      OSS_SECRET_KEY: ${OSS_SECRET_KEY:-}
       OSS_PATH_STYLE: "1"
     depends_on:
       - oss
