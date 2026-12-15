@@ -33,11 +33,11 @@ mineru-airgap-mcp/
 ├── Dockerfile.gpu  Dockerfile.cpu        镜像定义，模型在构建时打包进镜像
 ├── compose.gpu.yaml  compose.cpu.yaml    docker compose 编排
 ├── .env.example                          配置模板，复制为 .env 后使用
-├── Dockerfile.mcp                        MCP 服务镜像，以及访问 OSS 用的命令行工具
+├── Dockerfile.mcp                        MCP 服务镜像，不加载模型
 ├── Makefile                              构建、部署、导出离线包
 ├── scripts/native.sh                     macOS 原生服务的启停脚本，make native-up/down 调用
 ├── verify_api.py  verify_mcp.py          HTTP 接口和 MCP 服务的验证脚本，只依赖 Python 3 标准库
-├── mcp_server/                           MCP 服务源码：server.py、mineru_client.py、oss_client.py
+├── mcp_server/                           MCP 服务源码：server.py、mineru_client.py、file_source.py
 ├── tests/                                MCP 服务的单元测试，.venv-mcp/bin/python -m pytest tests 运行
 ├── requirements-mcp.txt  requirements-dev.txt
 └── README.md
@@ -127,14 +127,14 @@ dist/mineru4-offline-gpu/        拷贝整个目录      sha256sum -c SHA256SUMS
 make pack-gpu
 ```
 
-离线包同时包含 MCP 服务镜像和自带的对象存储镜像，所以执行前需要先 `make build-mcp`，并且本机已有自带存储的镜像（`docker pull docker.m.daocloud.io/rustfs/rustfs@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a`）。缺少任一镜像时，命令会提示先构建或拉取。
+离线包同时包含 MCP 服务镜像，所以执行前需要先 `make build-mcp`。缺少镜像时，命令会提示先构建。
 
 得到：
 
 ```
 mineru4-offline-gpu/
 ├── mineru4-gpu-4.tar.gz               MinerU 镜像
-├── mineru4-mcp-1.tar.gz               MCP 服务镜像和自带的对象存储镜像
+├── mineru4-mcp-1.tar.gz               MCP 服务镜像
 ├── SHA256SUMS                         两个镜像包的校验值
 ├── compose.gpu.yaml  compose.cpu.yaml
 ├── Dockerfile.gpu  Dockerfile.cpu  Dockerfile.mcp
@@ -155,7 +155,7 @@ mineru4-offline-gpu/
 ```bash
 sha256sum -c SHA256SUMS                       # 两行都是 OK；macOS 用 shasum -a 256 -c
 docker load -i mineru4-gpu-4.tar.gz           # 输出 Loaded image: mineru4-gpu:4
-docker load -i mineru4-mcp-1.tar.gz           # 输出 MCP 镜像和自带存储的镜像
+docker load -i mineru4-mcp-1.tar.gz           # 输出 MCP 镜像
 
 cp .env.example .env                          # 按需修改，见 4.6；CPU 机器把 COMPOSE_FILE 改为 compose.cpu.yaml
 docker compose up -d api
@@ -335,13 +335,8 @@ docker compose up -d webui
 | `MCP_PORT`       | `8004`             | `mcp` 端口                                                |
 | `MINERU_MCP_TAG` | `1`                | MCP 镜像标签                                              |
 | `MCP_API_KEY`    | 空                 | 设置后，MCP 请求需要携带 `Authorization: Bearer <KEY>`    |
-| `MCP_MAX_FILE_MB`| `20`               | Base64 方式的文件大小上限，超过时改用 OSS                 |
-| `OSS_ENDPOINT`   | 空                 | S3 兼容对象存储地址；使用自带存储时由启动命令自动设置     |
-| `OSS_ACCESS_KEY` `OSS_SECRET_KEY` | 空 | 对象存储的访问密钥                                        |
-| `OSS_BUCKET`     | 空                 | 存储桶；`oss_path` 不带存储桶时使用它                     |
-| `OSS_REGION`     | `us-east-1`        | 对象存储的区域                                            |
-| `OSS_PATH_STYLE` | `1`                | 地址形式为 `<地址>/<存储桶>/<对象键>` 时填 `1`，阿里云 OSS 填 `0` |
-| `OSS_PORT`       | `9000`             | 自带存储在宿主机上的端口，仅监听 `127.0.0.1`              |
+| `MCP_MAX_FILE_MB`| `20`               | 文件大小上限（MB）；Base64 按解码后计，URL 按下载字节计 |
+| `MCP_ALLOW_PRIVATE_URL` | `0`      | `1` 时允许 `file_url` 访问内网地址（默认只允许公网地址）；放开时请同时设置 `MCP_API_KEY` |
 
 用 `make` 执行命令时，`.env` 中的值生效；命令行给出的 `make 变量=值` 优先于 `.env`。
 
@@ -358,34 +353,30 @@ MCP 服务把解析接口包装成三个工具，通过 Streamable HTTP 提供�
 文档有两种传入方式，二选一：
 
 - `file_base64` + `file_name`：文件内容直接放进请求，适合小文件，受 `MCP_MAX_FILE_MB` 限制。
-- `oss_path`：对象存储中的路径（`存储桶/对象键` 或 `对象键`），MCP 服务自行读取，适合大文件。共享目录场景下，先把文件放入对象存储，再把路径交给 MCP。
+- `file_url`：文件的 http/https 下载地址，例如对象存储的预签名链接，MCP 服务自行下载，适合大文件，同样受 `MCP_MAX_FILE_MB` 限制。不传 `file_name` 时从地址路径推断文件名。
 
-对象存储可以用已有的 S3 兼容服务（阿里云 OSS、MinIO 等），也可以使用项目自带的对象存储：
+出于安全考虑，`file_url` 默认只允许公网地址，拒绝回环、内网、链路本地（如云厂商元数据地址 169.254.169.254）等目标，重定向到这类目标也会被拒绝。调用方的存储部署在内网时，在 `.env` 中设置 `MCP_ALLOW_PRIVATE_URL=1` 放开；放开后 MCP 服务只能对可信客户端开放，请务必同时设置 `MCP_API_KEY`。
+
+启动（要求 `api` 已启动，即先执行 `make up`）：
 
 ```bash
-# 方式一：使用已有的对象存储。在 .env 中填写 OSS_ENDPOINT、OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET
 make mcp-up
-
-# 方式二：使用自带的对象存储。只需要在 .env 中设置 OSS_ACCESS_KEY、OSS_SECRET_KEY、OSS_BUCKET
-make mcp-up-bundled
 ```
 
-两种方式都要求 `api` 已启动（`make up`）。客户端连接地址为 `http://<主机>:8004/mcp`；设置了 `MCP_API_KEY` 时请求需要携带 `Authorization: Bearer <KEY>`。服务监听 `0.0.0.0`，对外开放时请务必设置 `MCP_API_KEY`。
+客户端连接地址为 `http://<主机>:8004/mcp`；设置了 `MCP_API_KEY` 时请求需要携带 `Authorization: Bearer <KEY>`。服务监听 `0.0.0.0`，对外开放时请务必设置 `MCP_API_KEY`。
 
 验证（`verify_mcp.py` 只依赖 Python 3 标准库，设置了 `MCP_API_KEY` 时加 `--api-key <KEY>`）：
 
 ```bash
-python3 verify_mcp.py <文档>                                # Base64 方式
-python3 verify_mcp.py <文档> --oss-path <存储桶/对象键>     # OSS 方式
+python3 verify_mcp.py <文档>                               # Base64 方式
+python3 verify_mcp.py --file-url <地址>                    # URL 方式；地址须能从 MCP 服务所在机器访问到
 ```
 
-通过标准：输出 Markdown 的开头。用自带存储完整走一遍 OSS 方式（启动、上传、解析）：
+通过标准：输出 Markdown 的开头。完整走一遍 URL 方式（以 macOS 原生模式为例，在项目根目录执行；本机地址属于内网，需要先在 `.env` 中设置 `MCP_ALLOW_PRIVATE_URL=1` 并重新 `make native-up`）：
 
 ```bash
-make mcp-up-bundled
-set -a; . ./.env; set +a                                    # 把 .env 的 OSS_* 导入环境
-OSS_ENDPOINT=http://127.0.0.1:$OSS_PORT python3 -m mcp_server.oss_client put <存储桶/对象键> <文档>
-python3 verify_mcp.py <文档> --oss-path <存储桶/对象键>
+python3 -m http.server 9000 --directory <文档所在目录> &
+python3 verify_mcp.py --file-url http://127.0.0.1:9000/<文档文件名>
 ```
 
 ### 4.8 macOS 原生开发（Apple Silicon）
@@ -404,7 +395,7 @@ make native-down                        # 一键停止两个服务
 - `native-deps` 使用 [uv](https://docs.astral.sh/uv/) 安装（官方推荐方式），未安装时先执行 `brew install uv`。
 - 首次解析会自动下载模型（约 2–3 GB）。想提前下载可执行 `.venv/bin/mineru-kit models download --tier standard`。
 - 日志在 `data/native/api.log` 和 `data/native/mcp.log`，用 `tail -f` 查看；PID 文件也在该目录，`native-down` 据此停止服务，重复执行不会报错。
-- 端口、档位、OSS 等配置复用 `.env`（`API_PORT`、`MINERU_TIER`、`MCP_PORT`、`OSS_*` 等）。
+- 端口、档位、MCP 等配置复用 `.env`（`API_PORT`、`MINERU_TIER`、`MCP_PORT`、`MCP_ALLOW_PRIVATE_URL` 等）。
 - 原生服务与 Docker 服务共用 8000/8004 端口，二者不要同时启动。
 - 5.2 的模型校验仅适用于 Docker 镜像；原生模式用 `verify_api.py` / `verify_mcp.py` 验证接口。
 - `.venv` 已被 `.dockerignore` 排除，原生安装不影响镜像构建与离线包。
@@ -628,7 +619,7 @@ python3 verify_mcp.py <文档>
 | `exec format error`                    | 镜像架构与 CPU 不一致                                | 构建时加 `--platform linux/amd64`，重新构建并导出                                                   |
 | 导入时校验 `FAILED`                    | 镜像包拷贝损坏                                       | 重新拷贝镜像包和 `SHA256SUMS`                                                                     |
 | MCP 返回 401 | 未携带或携带了错误的 `MCP_API_KEY` | 请求头加 `Authorization: Bearer <KEY>` |
-| MCP 返回 `oss_not_configured` | 未配置对象存储 | 填写 `.env` 的 `OSS_*` 后执行 `make mcp-up`，或改用 `make mcp-up-bundled` |
+| MCP 返回 `url_not_allowed` | `file_url` 指向内网或回环地址 | 调用方的存储在内网时，在 `.env` 中设置 `MCP_ALLOW_PRIVATE_URL=1` 并重启 MCP；同时设置 `MCP_API_KEY` |
 | 端口被占用                             | 默认端口已被其他程序使用                             | 修改 `.env` 中的端口，执行 `docker compose up -d --force-recreate`                                  |
 | `fileparse` 返回 502                   | `api` 未就绪，或 API Key 不一致                      | `docker compose ps` 确认 `api` 为 `healthy`；修改 Key 后两个服务都要重建                            |
 | 请求返回 `400 invalid_request`         | 请求了未开放的档位，或参数非法                       | 查看 `/v1/tiers` 和响应中的 `error.param`                                                           |

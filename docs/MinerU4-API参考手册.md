@@ -167,8 +167,8 @@
 | 参数             | 类型     | 必填 | 默认       | 说明                                               |
 | ---------------- | -------- | ---- | ---------- | -------------------------------------------------- |
 | `file_base64`    | string   | 二选一 | —        | 文件内容 Base64，须同时传 `file_name`；解码后上限 20 MB |
-| `oss_path`       | string   | 二选一 | —        | 对象存储路径 `存储桶/对象键` 或 `对象键`            |
-| `file_name`      | string   | 条件 | —          | 文件名含扩展名；`file_base64` 方式必填              |
+| `file_url`       | string   | 二选一 | —        | 文件的 http/https 下载地址，例如预签名链接；下载上限 20 MB |
+| `file_name`      | string   | 条件 | —          | 文件名含扩展名；`file_base64` 方式必填，`file_url` 方式可省略（从地址推断） |
 | `tier`           | string   | 否   | 服务选择   | 档位                                               |
 | `page_range`     | string   | 否   | 整本       | PDF 页范围                                         |
 | `output_formats` | string[] | 否   | `["default"]` | 输出格式                                        |
@@ -204,8 +204,9 @@
 | 错误码               | 说明                                     |
 | -------------------- | ---------------------------------------- |
 | `invalid_params`     | 参数缺失或非法（两种传入方式未二选一等） |
-| `file_too_large`     | Base64 文件超过 20 MB，改用 `oss_path`    |
-| `oss_not_configured` | 服务端未配置对象存储                     |
+| `file_too_large`     | 文件超过 20 MB                            |
+| `url_not_allowed`    | `file_url` 指向内网、回环等非公网地址（服务端设置 `MCP_ALLOW_PRIVATE_URL=1` 可放开） |
+| `url_unreachable`    | `file_url` 无法解析或连接失败             |
+| `http_<状态码>`      | `file_url` 下载返回非 2xx，如 `http_404`  |
 | `invalid_request`    | 解析服务拒绝请求（如 `tier` 未开放）      |
-| `NoSuchKey`          | `oss_path` 对象不存在                    |
-| `connection_failed`  | 无法连接解析服务或对象存储                |
+| `connection_failed`  | 无法连接解析服务                          |
