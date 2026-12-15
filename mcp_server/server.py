@@ -50,7 +50,7 @@ def build_mcp(mineru, output_dir, max_file_mb, markdown_chars=20000, allow_priva
             raise Failure("invalid_params", "file_base64 不是合法的 Base64") from None
         limit = max_file_mb * 1024 * 1024
         if len(data) > limit:
-            raise Failure("file_too_large", f"文件超过 {max_file_mb:g} MB，请改用 file_url 传入")
+            raise Failure("file_too_large", f"文件超过 {max_file_mb:g} MB，请调高 MCP_MAX_FILE_MB")
         return file_name, data
 
     def wait_for(task_id, wait_seconds):

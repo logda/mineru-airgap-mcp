@@ -109,7 +109,7 @@ def test_parse_document_over_limit_returns_error(tmp_path):
     with make_client(tmp_path, mineru, max_file_mb=1) as client:
         status, result = call(client, "parse_document", {"file_base64": data, "file_name": "a.pdf"})
 
-    assert result["status"] == "error" and "file_url" in result["error"]["message"]
+    assert result["status"] == "error" and "MCP_MAX_FILE_MB" in result["error"]["message"]
     assert mineru.created == []
 
 

@@ -1,3 +1,4 @@
+import http.client
 import io
 import urllib.error
 import urllib.request
@@ -148,4 +149,15 @@ def test_download_url_checks_before_requesting(source_http):
     with pytest.raises(UrlError) as caught:
         download_url("http://127.0.0.1/a.pdf", 20 * MB)
     assert caught.value.code == "url_not_allowed" and source_http.calls == []
-    assert caught.value.code == "url_not_allowed" and source_http.calls == []
+
+
+@pytest.mark.parametrize("error", [
+    ConnectionResetError("connection reset"),
+    http.client.IncompleteRead(b"partial"),
+    http.client.RemoteDisconnected("Remote end closed connection without response"),
+])
+def test_download_url_wraps_read_errors(source_http, error):
+    source_http.routes[("GET", PUBLIC)] = error
+    with pytest.raises(UrlError) as caught:
+        download_url(PUBLIC, 20 * MB)
+    assert caught.value.code == "url_unreachable" and caught.value.message

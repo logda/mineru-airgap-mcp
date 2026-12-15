@@ -1,4 +1,5 @@
 """按 http/https 地址下载文件，带 SSRF 防护和大小限制，只依赖标准库。"""
+import http.client
 import ipaddress
 import socket
 import urllib.error
@@ -90,5 +91,6 @@ def download_url(url, max_bytes, allow_private=False):
                     raise UrlError("file_too_large", limit_message)
     except urllib.error.HTTPError as error:
         raise UrlError(f"http_{error.code}", f"下载失败：HTTP {error.code}") from error
-    except urllib.error.URLError as error:
-        raise UrlError("url_unreachable", str(error.reason)) from error
+    # urllib 只在建连阶段把 OSError 包装成 URLError；读取响应阶段的网络异常和 HTTPException 原样抛出
+    except (OSError, http.client.HTTPException) as error:
+        raise UrlError("url_unreachable", str(getattr(error, "reason", error))) from error
